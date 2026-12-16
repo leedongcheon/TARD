@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+data_files/
+artifacts/
+runs/
+results/
+wandb/
+*.pt
+*.pth
+*.npy
+.env

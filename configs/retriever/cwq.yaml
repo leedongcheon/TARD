@@ -1,0 +1,35 @@
+task: 'retriever'
+
+env:
+  num_threads: 16
+  seed: 42
+
+dataset:
+  name: 'cwq'
+  text_encoder_name: 'gte-large-en-v1.5'
+
+retriever:
+  emb_size: 1024
+  topic_pe: true
+  DDE_kwargs:
+    num_rounds: 2
+    num_reverse_rounds: 2
+  use_intent: true
+  num_intent: 3
+
+  tau:
+    intent_mim: 0.3
+    triple_mim: 0.5
+    gumbel: 1.0
+
+optimizer:
+  lr: 1e-3
+
+eval:
+  k_list: '100'
+
+train:
+  num_epochs: 10000
+  patience: 10
+  save_prefix: 'cwq'
+  
