@@ -2,6 +2,8 @@
 
 Official implementation of **TARD** (WWW 2026).
 
+<img width="2050" height="1016" alt="TARD overview" src="https://github.com/user-attachments/assets/8d3870e2-e67f-4b74-9835-b83d4a5bd594" />
+
 TARD is an end-to-end retrieval-augmented generation framework for knowledge graph question answering (KGQA). A topic-model–based intent selector infers the latent intents of a question, an intent-aware retriever retrieves a diverse set of triples per intent, and the LLM reader is trained jointly with the retriever through differentiable triple selection. A final Adaptive DPO stage teaches the reader when to rely on cross-intent consensus.
 
 ## Overview
