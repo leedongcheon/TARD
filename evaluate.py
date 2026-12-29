@@ -1,4 +1,3 @@
-# save as: local_eval_baseline_compatible.py
 import json, re, os, string
 from copy import deepcopy
 from tqdm import tqdm
@@ -6,11 +5,8 @@ from tqdm import tqdm
 try:
     import torch
 except Exception:
-    torch = None  # optional: only needed for hal-score / subset filtering
+    torch = None
 
-#############################
-# Common utilities (same logic as the original evaluation scripts)
-#############################
 
 def normalize(s: str) -> str:
     s = s.lower()
@@ -21,7 +17,6 @@ def normalize(s: str) -> str:
     return " ".join(s.split())
 
 def match(s1: str, s2: str) -> bool:
-    # True if s2 is contained in s1 (same as the original)
     return normalize(s2) in normalize(s1)
 
 def remove_duplicates(xs):
@@ -35,7 +30,6 @@ def _to_text(x):
     if isinstance(x, (list, tuple)):
         return "\n".join(map(str, x))
     return "" if x is None else str(x)
-# get_pred: robust to list / None inputs
 def get_pred(prediction, split=None):
     prediction = _to_text(prediction)
 
@@ -47,9 +41,6 @@ def get_pred(prediction, split=None):
         res = [p for p in res if "ans: not available" not in p.lower()
                           and "ans: no information available" not in p.lower()]
     return remove_duplicates(res)
-#############################
-# Corrected metrics (Macro/Micro F1, Hit@1, Hal, ...)
-#############################
 
 def eval_recall_corrected(prediction, answer, double_check):
     prediction = deepcopy(prediction)
@@ -105,14 +96,12 @@ def eval_hit1_corrected(prediction, answer, double_check):
     return 0
 
 def get_all_retrieved_entities(triplet_list):
-    # helper used for the hal-score computation
     all_ent = set()
     for triplet in triplet_list:
         all_ent.add(triplet[0]); all_ent.add(triplet[2])
     return list(all_ent)
 
 def eval_hal_score(prediction, answer, double_check, good_sample, no_ans, subgraph_ent, stats):
-    # ported as-is from evaluate_results_corrected.py
     answer = deepcopy(answer)
     score = 0
     stats['total_samples'] += 1
@@ -195,15 +184,10 @@ def eval_results_corrected_compat(
     subset: bool = False,
     split: str | None = None,
     eval_hops: int = -1,
-    dataset_name: str | None = None,   # inferred from the path if None; if still unknown, filters are skipped
+    dataset_name: str | None = None,
     scored_triples_path: str | None = None,
     rog_pred_file_path: str | None = None,
 ):
-    """
-    Same output format / logic as evaluate_results_corrected.eval_results.
-    If dataset_name is None, subset/bad_samples/hal-score filtering is skipped and only the remaining metrics are computed.
-    """
-    # ===== prepare optional resources (for subset / hal score) =====
     samples_to_eval = None
     triplets_dict = None
     if (dataset_name is None) and ("webqsp" in predict_file or "cwq" in predict_file):
@@ -220,17 +204,12 @@ def eval_results_corrected_compat(
         except Exception:
             samples_to_eval = None
 
-        # prepare subgraph entities for hal-score (reads RoG outputs, as in the original)
         if rog_pred_file_path is None:
             rog_pred_file_path = f"./results/KGQA/{dataset_name}/RoG/test/results_gen_rule_path_RoG-{dataset_name}_RoG_test_predictions_3_False_jsonl/predictions.jsonl"
 
-        # extract prompt_mode (same as the original)
         prompt_mode = os.path.basename(predict_file).split('-')[0]
-        # minimal replacement for the RoG triplet reader:
-        # hal-score needs scored_triplets; without them triplets_dict is skipped
-        triplets_dict = None  # keep None if not needed
+        triplets_dict = None
 
-    # ===== aggregation buckets =====
     acc_list = []
     hit_list = []
     f1_list = []
@@ -262,7 +241,6 @@ def eval_results_corrected_compat(
             prediction_text = _to_text(prediction_text)
             answer = sorted(remove_duplicates(data.get('ground_truth', [])), key=len, reverse=True)
 
-            # keep the original double_check rules (time / language, ...)
             if 'when' in question.lower() or 'what year' in question.lower():
                 for idx in range(len(answer)):
                     if '-' in answer[idx] and answer[idx].split('-')[0].isdigit():
@@ -271,7 +249,6 @@ def eval_results_corrected_compat(
                 'when', 'what year', 'which year', 'where', 'sport', "what countr", "language", 'nba finals', 'world series'
             ])
 
-            # subset / bad_samples / eval_hops filters (only when dataset info is available)
             if samples_to_eval is not None and id_ in samples_to_eval:
                 if eval_hops > 0:
                     if eval_hops == 3:
@@ -279,7 +256,6 @@ def eval_results_corrected_compat(
                             continue
                     elif samples_to_eval[id_]['max_path_length'] != eval_hops:
                         continue
-                # only the subset filter is reproduced here (bad_samples is omitted)
                 if subset and not samples_to_eval[id_]['a_entity_in_graph']:
                     continue
 
@@ -304,7 +280,6 @@ def eval_results_corrected_compat(
                 f1_score = eval_f1_corrected(precision_score, recall_score)
                 hit1 = eval_hit1_corrected(pred_list, answer, double_check)
 
-                # hal-score: 0 when dataset info / triples are unavailable
                 if samples_to_eval is not None and triplets_dict is not None and id_ in samples_to_eval:
                     subgraph_ent = get_all_retrieved_entities(triplets_dict[id_])
                     hal_score, stats = eval_hal_score(
@@ -327,11 +302,9 @@ def eval_results_corrected_compat(
                 hit_list.append(hit1)
                 acc_list.append(recall_score)
             else:
-                # cal_f1=False is not supported (NotImplemented in the original as well)
                 pass
 
     if len(hit_list) == 0:
-        # the 14 values returned by the original
         return [0]*13 + [None]
 
     avg_hit = sum(hit_list) * 100 / len(hit_list)
@@ -354,9 +327,6 @@ def eval_results_corrected_compat(
             total_cnt, no_ans_cnt, (no_ans_cnt/total_cnt if total_cnt else 0.0),
             avg_hal_score, stats)
 
-#############################
-# hit-only metrics (compatible with evaluate_results.py)
-#############################
 
 def eval_acc_any(prediction_str, answer):
     matched = 0.
@@ -366,7 +336,6 @@ def eval_acc_any(prediction_str, answer):
     return matched / len(answer) if answer else 0.0
 
 def eval_hit_any_style(prediction_str, answer, double_check):
-    # 1 if any line matches (as in evaluate_results.py)
     for a in answer:
         if "ans:" in prediction_str:
             all_pred = get_pred(prediction_str)
@@ -414,10 +383,6 @@ def eval_results_hit_any_compat(
     dataset_name: str | None = None,
     scored_triples_path: str | None = None,
 ):
-    """
-    Hit(any) computed in the same form as eval_results in evaluate_results.py.
-    (topk only applies to list inputs; jsonl predictions are usually strings)
-    """
     acc_list, hit_list, f1_list, prec_list, rec_list = [], [], [], [], []
 
     samples_to_eval = None
@@ -476,14 +441,10 @@ def eval_results_hit_any_compat(
     avg_r   = sum(rec_list) * 100 / len(rec_list)
     return avg_hit, avg_f1, avg_p, avg_r
 
-#############################
-# Usage: python scoring.py <predictions.jsonl> [webqsp|cwq]
-#############################
 if __name__ == "__main__":
     import sys
     pred_file = sys.argv[1]
     dataset_name = sys.argv[2] if len(sys.argv) > 2 else None
-    # 1) corrected metrics (all metrics reported in the paper)
     (hit1, f1, prec, rec, em, tw, mi_f1, mi_p, mi_r,
      total_cnt, no_ans_cnt, no_ans_ratio, hal, stats) = eval_results_corrected_compat(
         pred_file, cal_f1=True, subset=False, split=None, eval_hops=-1,
@@ -493,9 +454,7 @@ if __name__ == "__main__":
           f"EM={em:.2f}, TW={tw:.2f}, MicroF1={mi_f1*100:.2f}, MicroP={mi_p*100:.2f}, MicroR={mi_r*100:.2f}, "
           f"Total={total_cnt}, No-Ans={no_ans_cnt} ({no_ans_ratio*100:.2f}%), Hal={hal:.2f}")
 
-    # 2) hit-only (any-hit, as used by baselines)
     hit_any, f1_any, p_any, r_any = eval_results_hit_any_compat(
         pred_file, cal_f1=True, topk=-1, subset=False, eval_hops=-1, dataset_name=dataset_name
     )
     print(f"[HIT-ANY] Hit={hit_any:.2f}, F1={f1_any:.2f}, P={p_any:.2f}, R={r_any:.2f}")
- 

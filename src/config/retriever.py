@@ -11,7 +11,7 @@ class DDEYaml(pydantic.BaseModel):
     num_rounds: int
     num_reverse_rounds: int
 
-class TauYaml(pydantic.BaseModel):  
+class TauYaml(pydantic.BaseModel):
     intent_mim: float
     triple_mim: float
     gumbel: float

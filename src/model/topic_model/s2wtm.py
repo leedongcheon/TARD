@@ -1,9 +1,8 @@
-# S2WTM.py
 import math, numpy as np, torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from typing import Optional, List
-from src.model.Intent_selector.WAE_r import WAE
+from src.model.topic_model.wae import WAE
 import torch.nn as nn
 class S2WTM_Flex(nn.Module):
     def __init__(self,
@@ -16,7 +15,7 @@ class S2WTM_Flex(nn.Module):
                  learning_rate: float = 1e-3,
                  num_epochs: int = 100,
                  log_every: int = 10,
-                 beta: float = 1.0,          # SWD weight
+                 beta: float = 1.0,
                  loss_type: str = 'sph_sw',
                  num_projections: int = 256,
                  p: int = 2,
@@ -85,7 +84,6 @@ class S2WTM_Flex(nn.Module):
              {"params": dec_params,  "lr": max(self.learning_rate*6, 5e-3), "weight_decay": 0.0}],
         )
 
-    # -------- train --------
     def train(self, train_data, verbose: bool = False, log_every_steps: int = 50,
               warmup_epochs: int = 0, warmup_dropout_p: float = 0.0,
               G: Optional[torch.Tensor] = None, alpha_align: float = 0.0,
@@ -106,7 +104,6 @@ class S2WTM_Flex(nn.Module):
 
         step = 0
         for ep in range(self.num_epochs):
-            # τ_rec schedule
             prog = min(1.0, ep / max(1, tau_rec_warm_epochs)) if tau_rec_warm_epochs>0 else 1.0
             tau_rec = tau_rec_start + (tau_rec_end - tau_rec_start) * prog
 
@@ -123,13 +120,11 @@ class S2WTM_Flex(nn.Module):
 
                 t = bows / (bows.sum(dim=1, keepdim=True) + 1e-8)
 
-                # pseudo-BoW mixing (sharpening)
                 if use_pseudo_bow and (embs is not None) and (G is not None):
                     qn = F.normalize(embs, p=2, dim=1); sim = qn @ G.t()
                     t_hat = F.softmax(sim / tau_g, dim=1)
                     t = (1 - lambda_pb) * t + lambda_pb * t_hat
 
-                # reconstruction
                 if self.wae.decoder_type == 'basis' and not self.wae.basis_simplex:
                     logits = x_reconst / tau_rec
                     logp   = F.log_softmax(logits, dim=1)
@@ -144,7 +139,6 @@ class S2WTM_Flex(nn.Module):
                     rec  = -(t * logp).sum(dim=1).mean()
                     phi_prob_for_debug = logp.exp()
 
-                # SWD
                 theta_prior = self.wae.sample(batch_size=z.size(0)).to(self.device)
                 ot = self.wae.sp_swd_loss(z, theta_prior, num_projections=self.num_projections, device=self.device, p=self.p)
                 total = rec + self.beta * ot
@@ -164,7 +158,6 @@ class S2WTM_Flex(nn.Module):
                     print(f"[ep {ep+1} | step {step}] rec={rec.item():.4f} ot={ot.item():.4f} total={total.item():.4f} "
                           f"| H(t)≈{Ht.item():.3f} H(φ)≈{Hphi.item():.3f} τ_rec={tau_rec:.2f}")
 
-    # -------- inference / utils --------
     @torch.no_grad()
     def get_doc_topic_distribution(self, dataset, n_samples: int = 1):
         self.wae.eval()
@@ -206,7 +199,7 @@ class S2WTM_Flex(nn.Module):
             eye = torch.eye(self.n_topic, device=self.device)
             W = F.softmax(self.wae.decode(eye), dim=1)
 
-        _, indices = torch.topk(W, topK*5, dim=1)  # over-sample first
+        _, indices = torch.topk(W, topK*5, dim=1)
         indices = indices.cpu().tolist()
         stop = set(w.lower() for w in (hide_stopwords or []))
         topic_words = []
@@ -220,9 +213,6 @@ class S2WTM_Flex(nn.Module):
             topic_words.append(words)
         return topic_words
     def compute_reconstruction_loss(self, bows, x_reconst, t):
-        """
-        Reconstruction loss as defined in the WAE
-        """
         if self.wae.decoder_type == 'basis' and not self.wae.basis_simplex:
             logits = x_reconst / self.wae.tau()
             logp   = F.log_softmax(logits, dim=1)
@@ -236,19 +226,13 @@ class S2WTM_Flex(nn.Module):
         return rec
 
     def compute_ot_loss(self, z, device):
-        """
-        OT loss
-        """
         theta_prior = self.wae.sample(batch_size=z.size(0)).to(device)
         ot = self.wae.sp_swd_loss(z, theta_prior, num_projections=self.num_projections, device=device, p=self.p)
         return ot
     def compute_loss(self, bows, x_reconst, z, t, device):
-        # Reconstruction loss
         rec_loss = self.compute_reconstruction_loss(bows, x_reconst, t)
-        
-        # OT loss
+
         ot_loss = self.compute_ot_loss(z, device)
-        
-        # total loss (reconstruction loss + OT loss)
+
         total_loss = rec_loss + self.beta * ot_loss
         return total_loss

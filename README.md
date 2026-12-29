@@ -1,80 +1,71 @@
-# TARD
+# TARD: Diversifying Differentiable Graph Retrieval with Topic-Adaptive Multi-Intent Learning
 
-Official implementation of **TARD** for multi-hop knowledge graph question answering (KGQA).
+Official implementation of **TARD** (WWW 2026).
 
-<img width="2050" height="1016" alt="TARD overview" src="https://github.com/user-attachments/assets/8d3870e2-e67f-4b74-9835-b83d4a5bd594" />
+TARD is an end-to-end retrieval-augmented generation framework for knowledge graph question answering (KGQA). A topic-model–based intent selector infers the latent intents of a question, an intent-aware retriever retrieves a diverse set of triples per intent, and the LLM reader is trained jointly with the retriever through differentiable triple selection. A final Adaptive DPO stage teaches the reader when to rely on cross-intent consensus.
 
-TARD trains three components end-to-end:
+## Overview
 
-- an **Intent Selector** that infers the latent intents (topics) of a question,
-- a **Multi-Intent Retriever** that scores KG triples separately for each selected intent, and
-- an **LLM reasoner** (Llama-3.1-8B-Instruct + LoRA) that answers from the retrieved and emphasized triples.
-
-The LLM is then refined with **Adaptive DPO (ADPO)**, which applies preference learning only on samples where the intent-emphasized context actually improves the answer over the plain context.
-
-## Contents
-
-- [Repository structure](#repository-structure)
-- [Installation](#installation)
-- [Step 1. Data preparation and embedding pre-computation](#step-1-data-preparation-and-embedding-pre-computation)
-- [Step 2. Intent Selector training](#step-2-intent-selector-training)
-- [Step 3. Joint training (Intent Selector + Retriever + LLM)](#step-3-joint-training-intent-selector--retriever--llm)
-- [Step 4. Adaptive DPO](#step-4-adaptive-dpo)
-- [Step 5. Evaluation](#step-5-evaluation)
-- [Acknowledgements](#acknowledgements)
+| Stage | Component | Script |
+|---|---|---|
+| 0 | Text embedding pre-computation | `precompute_embeddings.py` |
+| 1 | Intent selector (S2WTM topic model) | `train_intent_selector.py` |
+| 2 | Intent-aware retriever pretraining | `train_retriever.py` |
+| 3 | End-to-end joint training (retriever + LLM reader) | `train_end_to_end.py --stage joint` |
+| 4 | Adaptive DPO | `train_end_to_end.py --stage adpo` |
+| – | Evaluation | `evaluate.py` |
 
 ## Repository structure
 
 ```
-TARD/
-├── emb.py                     # Step 1: question / entity / relation embeddings
-├── train_intent_selector.py   # Step 2: Intent Selector (spherical sliced-Wasserstein topic model)
-├── train_joint.py             # Step 3-4: joint training and Adaptive DPO
-├── scoring.py                 # Step 5: Hit@1 / F1 / precision / recall
+.
+├── precompute_embeddings.py        # Stage 0
+├── train_intent_selector.py        # Stage 1
+├── train_retriever.py              # Stage 2
+├── train_end_to_end.py             # Stage 3 (joint) and Stage 4 (ADPO)
+├── evaluate.py                     # Hit / F1 evaluation
 ├── configs/
-│   ├── emb/                   # embedding configs (webqsp, cwq)
-│   └── retriever/             # retriever / joint-training configs (webqsp, cwq)
+│   ├── emb/gte-large-en-v1.5/{webqsp,cwq}.yaml
+│   └── retriever/{webqsp,cwq}.yaml
 ├── requirements/
+│   ├── gte_large_en_v1-5.txt       # environment for Stage 0
+│   └── tard.txt                    # environment for Stages 1-4
 └── src/
-    ├── model/
-    │   ├── Intent_selector/           # S2WTM topic model (WAE encoder / decoder)
-    │   ├── intent_selectors_gumbel_ste.py   # Gumbel-Top-k + STE intent selection
-    │   ├── retriever_multi_e2e_2.py   # Multi-Intent Retriever
-    │   └── text_encoders/             # gte-large-en-v1.5
-    ├── training/adpo.py       # Adaptive DPO
-    ├── dataset/               # embedding / retriever datasets
-    ├── prompt.py, selection.py, inference.py, metrics.py
-    └── utils/losses.py
+    ├── settings.py                 # hyperparameters and output paths of all stages
+    ├── config/                     # YAML loaders
+    ├── dataset/                    # data processing and retrieval datasets
+    ├── setup.py                    # seeding / device utilities
+    └── model/
+        ├── text_encoders/          # gte-large-en-v1.5 wrapper
+        ├── topic_model/            # S2WTM (WAE + spherical sliced Wasserstein)
+        ├── intent_selector.py      # intent selection from the topic model
+        └── intent_aware_retriever.py
 ```
 
 ## Installation
 
-We use two conda environments: one for the text encoder and one for training.
+Stage 0 uses the environment of the text encoder; Stages 1-4 use the main environment.
 
 ```bash
-# (a) text encoder (Step 1)
-conda create -n gte_large_en_v1-5 python=3.10 -y
-conda activate gte_large_en_v1-5
+conda create -n tard_emb python=3.10 -y
+conda activate tard_emb
 pip install -r requirements/gte_large_en_v1-5.txt
-pip install -U xformers --index-url https://download.pytorch.org/whl/cu121
+pip install torch torch-geometric
 
-# (b) training (Steps 2-5)
 conda create -n tard python=3.10 -y
 conda activate tard
 pip install -r requirements/tard.txt
 ```
 
-Steps 3 and 4 load `meta-llama/Meta-Llama-3.1-8B-Instruct` from the Hugging Face Hub. Request access to the model and export your token:
+The reader is `meta-llama/Meta-Llama-3.1-8B-Instruct`. Request access on Hugging Face and export a token:
 
 ```bash
-export HF_TOKEN=<your Hugging Face token>
+export HF_TOKEN=<your_huggingface_token>
 ```
 
-All commands below are run from the repository root.
+## Data
 
-## Step 1. Data preparation and embedding pre-computation
-
-We use the WebQSP and CWQ datasets released with RoG (`rmanluo/RoG-webqsp`, `rmanluo/RoG-cwq`), which are downloaded automatically from the Hugging Face Hub.
+We use the WebQSP and CWQ datasets released by [RoG](https://github.com/RManLuo/reasoning-on-graphs) (`rmanluo/RoG-webqsp`, `rmanluo/RoG-cwq`), which are downloaded automatically from the Hugging Face Hub.
 
 Place the entity identifier file of each dataset (`entity_identifiers.txt`, as released with [SubgraphRAG](https://github.com/Graph-COM/SubgraphRAG)) at:
 
@@ -83,92 +74,53 @@ data_files/webqsp/entity_identifiers.txt
 data_files/cwq/entity_identifiers.txt
 ```
 
-Then pre-compute question, entity and relation embeddings with `gte-large-en-v1.5`:
+## Training
+
+Every script takes only the dataset (`-d webqsp` or `-d cwq`). All hyperparameters are fixed in `src/settings.py`, and each stage reads the outputs of the previous stage from `runs/<dataset>/`. Use `CUDA_VISIBLE_DEVICES` to choose the GPU.
 
 ```bash
-conda activate gte_large_en_v1-5
-python emb.py -d webqsp      # or: -d cwq
+# Stage 0: text embeddings (environment: tard_emb)
+python precompute_embeddings.py -d webqsp
+
+# Stage 1: intent selector
+python train_intent_selector.py -d webqsp
+
+# Stage 2: intent-aware retriever pretraining
+python train_retriever.py -d webqsp
+
+# Stage 3 + Stage 4: end-to-end joint training, then Adaptive DPO
+python train_end_to_end.py -d webqsp
+
+# Evaluation
+python evaluate.py runs/webqsp/adpo/predictions_dpo_final.jsonl webqsp
 ```
 
-This writes
+`train_end_to_end.py` runs Stage 3 and then Stage 4 by default. A single stage can be run with `--stage joint` or `--stage adpo` (Stage 4 starts from the Stage 3 output in `runs/<dataset>/joint/`).
 
-```
-data_files/<dataset>/processed/{train,val,test}.pkl
-data_files/<dataset>/emb/gte-large-en-v1.5/{train,val,test}.pth
-```
-
-## Step 2. Intent Selector training
-
-The Intent Selector learns topic-level latent intents of questions from the pre-computed question embeddings.
-
-```bash
-conda activate tard
-D=webqsp   # or cwq
-
-python train_intent_selector.py \
-  --train_pkl data_files/$D/processed/train.pkl \
-  --train_pth data_files/$D/emb/gte-large-en-v1.5/train.pth \
-  --val_pkl   data_files/$D/processed/val.pkl \
-  --val_pth   data_files/$D/emb/gte-large-en-v1.5/val.pth \
-  --g_cache   artifacts/intent_selector/$D/G.pt \
-  --out       artifacts/intent_selector/$D
-```
-
-The default hyperparameters are the ones used in the paper (16 topics, see `python train_intent_selector.py -h`).
-The output directory contains `ckpt.pt`, `beta.npy`, `vocab.json`, `dictionary.dict` and `topics_top10.jsonl`; `G.pt` caches the vocabulary embeddings.
-
-## Step 3. Joint training (Intent Selector + Retriever + LLM)
-
-The Intent Selector, Multi-Intent Retriever and LLM (LoRA) are trained jointly end-to-end.
-
-```bash
-python train_joint.py \
-  --config configs/retriever/$D.yaml \
-  --intent_run_dir artifacts/intent_selector/$D \
-  --g_cache artifacts/intent_selector/$D/G.pt \
-  --end_to_end --grad_to_beta --use_consensus_bias \
-  --emphasis_beta 1 --pattern_div_weight 0.4 --per_intent_total 150 \
-  --tau_gumbel 0.5 --epochs 20 --patience 3 \
-  --save_dir runs/$D/joint \
-  --do_test --test_output runs/$D/joint/predictions.jsonl
-```
-
-The best checkpoint (by validation loss) is saved to `runs/$D/joint/best_loss/`, and test predictions to `runs/$D/joint/predictions_best_loss.jsonl`.
-Optionally, `--retriever_ckpt <path>` warm-starts the retriever from a pretrained checkpoint of the same architecture (intent embeddings are re-initialized).
-
-## Step 4. Adaptive DPO
-
-ADPO refines the LLM on top of the joint checkpoint. The retriever, projector, prompt module and Intent Selector are frozen.
-
-```bash
-python train_joint.py \
-  --config configs/retriever/$D.yaml \
-  --load_from_joint --joint_dir runs/$D/joint/best_loss \
-  --epochs 0 \
-  --use_adaptive_dpo \
-  --dpo_epochs 1 --dpo_beta 0.01 --dpo_sft_weight 0.1 --dpo_tau_logp 2.0 \
-  --save_dir runs/$D/adpo \
-  --do_test --test_output runs/$D/adpo/predictions.jsonl
-```
-
-For each training sample, ADPO compares the answers generated from the intent-emphasized (weighted) context and the plain context:
-
-| Case | Update |
+| Stage | Output |
 |---|---|
-| weighted better | DPO (weighted ≻ plain) + SFT on the weighted context |
-| plain better | no DPO; weak SFT on the weighted context (`--dpo_plain_sft_scale`) |
-| tie | skipped if the log-prob gap is below `--dpo_tau_logp`, otherwise very weak SFT (`--dpo_tie_sft_scale`) |
+| 0 | `data_files/<dataset>/processed/`, `data_files/<dataset>/emb/gte-large-en-v1.5/` |
+| 1 | `runs/<dataset>/intent_selector/` |
+| 2 | `runs/<dataset>/retriever/best.pth` (best validation Recall@100) |
+| 3 | `runs/<dataset>/joint/best_loss/` (lowest validation loss), test predictions `runs/<dataset>/joint/predictions_best_loss.jsonl` |
+| 4 | `runs/<dataset>/adpo/dpo_final/lora_dpo/`, test predictions `runs/<dataset>/adpo/predictions_dpo_final.jsonl` |
 
-The LoRA adapter is saved to `runs/$D/adpo/dpo_final/lora_dpo`, per-epoch statistics to `runs/$D/adpo/adpo_stats.jsonl`, and test predictions (frozen joint modules + ADPO adapter) to `runs/$D/adpo/predictions_dpo_final.jsonl`.
-Adding `--use_adaptive_dpo` to the Step 3 command runs joint training and ADPO in a single process.
+In Stage 4 only the LoRA adapter of the reader is updated; the retriever, projector, prompt module and intent selector are frozen. We report Hit (whether any predicted answer matches a gold answer) and macro F1.
 
-## Step 5. Evaluation
+## Hyperparameters
 
-```bash
-python scoring.py runs/$D/adpo/predictions_dpo_final.jsonl $D
-```
+The values below are set in `src/settings.py`.
 
-This reports Hit@1, macro / micro F1, precision and recall.
+| | WebQSP | CWQ |
+|---|---|---|
+| Cumulative threshold γ | 0.4 | 0.3 |
+| (k_min, k_max) | (1, 4) | (1, 5) |
+| ρ_decorr | 0.4 | 0.4 |
+| ρ | 0.5 | 0.5 |
+| LR: selector / retriever / LLM | 1e-6 / 3e-5 / 1e-5 | 1e-6 / 3e-5 / 1e-5 |
+| Adaptive DPO: LLM LR / δ | 1e-6 / 0.02 | 1e-6 / 0.02 |
+
+The reader uses LoRA (r = 8, α = 16, on `q_proj` and `v_proj`) on a 4-bit quantized Llama-3.1-8B-Instruct; the text encoder is `Alibaba-NLP/gte-large-en-v1.5`.
 
 ## Acknowledgements
 

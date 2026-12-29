@@ -52,18 +52,14 @@ class MultiIntentRetriever(nn.Module):
         self.topic_pe = topic_pe
         self.dde = DDE(**DDE_kwargs)
 
-        # Learnable intent vectors (fallback)
         self.intent_embs = nn.Parameter(torch.randn(num_intents, emb_size))
         nn.init.orthogonal_(self.intent_embs)
 
-        # Predictor input size calculation
-        # intent + q_emb + head + relation + tail
         pred_in_size = 5 * emb_size
         if topic_pe:
             pred_in_size += 2 * 2
         pred_in_size += 2 * 2 * (DDE_kwargs['num_rounds'] + DDE_kwargs['num_reverse_rounds'])
 
-        # Shared MLP for all intents
         self.pred = nn.Sequential(
             nn.Linear(pred_in_size, emb_size),
             nn.ReLU(),
@@ -80,17 +76,11 @@ class MultiIntentRetriever(nn.Module):
         num_non_text_entities,
         relation_embs,
         topic_entity_one_hot,
-        external_intents=None,  # optional: [I, emb_size] (assumes the same emb_size)
+        external_intents=None,
         return_entity_features=False,
     ):
-        """
-        Returns:
-            all_logits: [num_triples, I]
-                        (I = number of external_intents, otherwise self.num_intents)
-        """
         device = entity_embs.device
 
-        # Entity embeddings
         h_e = torch.cat([
             entity_embs,
             self.non_text_entity_emb(
@@ -101,14 +91,12 @@ class MultiIntentRetriever(nn.Module):
         if self.topic_pe:
             h_e_list.append(topic_entity_one_hot)
 
-        # DDE features
         edge_index = torch.stack([h_id_tensor, t_id_tensor], dim=0)
         reverse_edge_index = torch.stack([t_id_tensor, h_id_tensor], dim=0)
         dde_list = self.dde(topic_entity_one_hot, edge_index, reverse_edge_index)
         h_e_list.extend(dde_list)
         h_e = torch.cat(h_e_list, dim=1)
 
-        # Triple features
         h_q = q_emb
         h_r = relation_embs[r_id_tensor]
         h_head = h_e[h_id_tensor]
@@ -116,40 +104,35 @@ class MultiIntentRetriever(nn.Module):
 
         num_triples = len(h_r)
 
-        # === intent source: external intents if given, otherwise the learnable ones ===
         if external_intents is not None:
             assert external_intents.size(-1) == self.emb_size
-            intent_matrix = external_intents          # [I, D]
+            intent_matrix = external_intents
         else:
-            intent_matrix = self.intent_embs          # [I, D]
+            intent_matrix = self.intent_embs
 
         I = intent_matrix.size(0)
         T = num_triples
         D = self.emb_size
 
-        # --- broadcast to [T, I, *] ---
         intent_vecs = intent_matrix.unsqueeze(0).expand(T, I, D)
         q_rep       = h_q.unsqueeze(1).expand(T, I, D)
         head_rep    = h_head.unsqueeze(1).expand(T, I, h_head.size(-1))
         rel_rep     = h_r.unsqueeze(1).expand(T, I, D)
         tail_rep    = h_tail.unsqueeze(1).expand(T, I, h_tail.size(-1))
 
-        # --- concat ---
         h_triple_TI = torch.cat(
             [intent_vecs, q_rep, head_rep, rel_rep, tail_rep],
             dim=-1
-        )  # [T, I, pred_in_size]
+        )
 
-        # --- single pred call ---
-        logits = self.pred(h_triple_TI.reshape(T * I, -1))  # [T*I, 1]
-        all_logits = logits.view(T, I)                      # [T, I]
+        logits = self.pred(h_triple_TI.reshape(T * I, -1))
+        all_logits = logits.view(T, I)
 
         if return_entity_features:
                 return all_logits, h_e
         return all_logits
 
 
-# Baseline Retriever for comparison
 class Retriever(nn.Module):
     def __init__(
         self,

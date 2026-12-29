@@ -9,3 +9,5 @@ wandb/
 *.pth
 *.npy
 .env
+checkpoints/
+enhanced_joint_runs/

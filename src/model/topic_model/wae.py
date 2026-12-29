@@ -1,18 +1,11 @@
-# WAE.py
 import math
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from src.model.Intent_selector.distributions.von_mises_fisher import rand_von_mises_fisher
+from src.model.topic_model.distributions.von_mises_fisher import rand_von_mises_fisher
 
 class WAE(nn.Module):
-    """
-    decoder_type: 'basis' | 'mlp'
-    basis_simplex=False => ProdLDA style (free beta; the final softmax is applied in the training loop)
-    proj_type: 'identity' | 'linear' | 'original' | 'etc'
-    temperature is softplus-parameterized to stay positive
-    """
     def __init__(self, encode_dims, decode_dims, dropout, nonlin, dist, batch_size, temperature,
                  learnable_temp: bool = False, proj_type: str = 'linear', use_latent_dropout: bool = False,
                  decoder_type: str = 'basis', tau_w: float = 1.5, basis_simplex: bool = False):
@@ -36,7 +29,7 @@ class WAE(nn.Module):
 
         if self.decoder_type == 'basis':
             self.topic_word_logits = nn.Parameter(torch.randn(self.z_dim, self.vocab_size) * 0.02)
-        else:  # 'mlp'
+        else:
             self.decoder = nn.ModuleDict({
                 f'dec_{i}': nn.Linear(decode_dims[i], decode_dims[i+1], bias=(i < len(decode_dims)-2))
                 for i in range(len(decode_dims)-1)
@@ -69,7 +62,6 @@ class WAE(nn.Module):
                     if m.bias is not None: nn.init.zeros_(m.bias)
                     nn.init.normal_(m.weight, std=1e-3)
 
-        # temperature softplus-param
         raw = math.log(math.exp(float(temperature)) - 1.0)
         if learnable_temp:
             self._raw_temp = nn.Parameter(torch.tensor(raw))
@@ -92,7 +84,7 @@ class WAE(nn.Module):
                 beta = F.softmax(self.topic_word_logits / self.tau_w, dim=1)
                 return theta @ beta
             else:
-                logits = theta @ self.topic_word_logits  # logits (document-level softmax is applied in the training loop)
+                logits = theta @ self.topic_word_logits
                 return logits
         else:
             h = theta
@@ -112,7 +104,6 @@ class WAE(nn.Module):
         x_reconst = self.decode(theta)
         return x_reconst, z_norm
 
-    # --- prior samples on sphere only ---
     def sample(self, batch_size=None):
         n = batch_size if batch_size is not None else self.batch_size
         if self.dist=='vmf':
@@ -130,11 +121,10 @@ class WAE(nn.Module):
                 vmf = rand_von_mises_fisher(mus[idx[i]], kappa=10, N=int(k))
                 X.append(torch.tensor(vmf, dtype=torch.float))
             return torch.cat(X, dim=0)
-        else:  # "unif_sphere" (default)
+        else:
             target_latent = torch.randn(n, self.z_dim)
             return F.normalize(target_latent, p=2, dim=-1)
 
-    # --- spherical SWD ---
     def sp_sliced_cost(self, Xs, Xt, U, p=2):
         Zs = torch.matmul(torch.transpose(U,1,2)[:,None], Xs[:,:,None]).reshape(U.size(0), Xs.size(0), 2)
         Zt = torch.matmul(torch.transpose(U,1,2)[:,None], Xt[:,:,None]).reshape(U.size(0), Xt.size(0), 2)

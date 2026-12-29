@@ -6,7 +6,6 @@ from torch.utils.data import Dataset
 from gensim.corpora import Dictionary
 from gensim.models import TfidfModel
 
-
 class TopicDataset(Dataset):
     def __init__(self,
                  texts: List[str],
@@ -56,7 +55,6 @@ class TopicDataset(Dataset):
         return TopicDataset.collate_fn_bow if mode == "bow" else TopicDataset.collate_fn_emb
 
 
-
 def _tokenize_whitespace(texts: List[str]) -> List[List[str]]:
     return [t.split() for t in texts]
 
@@ -89,7 +87,6 @@ def compute_hf_embeddings(
         cls_emb = F.normalize(cls_emb, p=2, dim=1)
         embs.append(cls_emb.cpu())
     return torch.cat(embs, dim=0)
-
 
 def build_unified_topic_datasets(
     train_texts: List[str],
